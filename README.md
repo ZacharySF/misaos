@@ -1,38 +1,53 @@
-# MisaOS
+<!-- The banner is drawn by art/ in github.com/ZacharySF/ZacharySF. -->
+<p align="center">
+  <picture><source media="(max-width: 600px)" srcset="docs/assets/banner-phone.svg"><img src="docs/assets/banner.svg" width="100%" alt="MisaOS: Debian's apps, sealed inside NixOS. A small map runs from a NixOS host to two sealed roots, Debian and Void. The Debian app sees ~/notes, which it was granted, and cannot see ~/.ssh or the network. Along the bottom, 64 dithered red bars draw the sha256 fingerprint that pins Debian bookworm: change one byte of the image and nothing from it runs."></picture>
+</p>
 
-Declarative Linux hosts and isolated foreign application roots, following **MisaOS Architecture and Implementation Contract, baseline 1.4**.
+<p align="center">
+  Some programs only ship for Debian. MisaOS is a way to run them on NixOS without mixing the two.<br>
+  Each one gets a sealed copy of the system it expects, and sees only the folders you grant.<br>
+  It's a prototype: it runs apps in a test VM today, but not yet from Debian's own image.
+</p>
 
-**Implemented: S0 wire contracts, the S1 standalone strata path on stock NixOS, the S2 second-ecosystem slice (Void musl beside Debian), and S3a, the first Misa-owned boot (UEFI, borrowed stage 1, verified handoff, Dinit as PID 1) in a VM.** `misa-plan` validates plans; `misa` admits, imports, qualifies, checks and launches declared foreign exports from retained OCI roots, and merges reviewed locks into one lockset for multi-root plans. `nixosModules.strata` renders per-user CLI wrappers and desktop entries from a validated immutable plan; it does not own the stock host's bootloader, init, accounts, services or Nix store, and every import and application launch runs as an ordinary user. The full-host path (`nix/host/`, `misa-service`, `misa-init`, `misa-activate`) builds and boots its own generations; it has no journal, rollback or live switching yet.
+<p align="center">
+  <a href="#try-it"><b>Try it</b></a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#where-it-stands">Where it stands</a> ·
+  <a href="#the-fine-print">The fine print</a> ·
+  <a href="#check-it">Check it</a> ·
+  <a href="#reference">Reference</a>
+</p>
 
-## Run it
+## What MisaOS is
 
-With Nix and the `nix-command flakes` experimental features enabled:
+NixOS is a pleasure until the program you need only comes as a Debian package. Then you either patch it until it runs, or put a second system beside the first and let the two leak into each other.
+
+MisaOS keeps them apart. It takes a real Debian or Void Linux image, checks every byte against a fingerprint you signed, seals it read-only, and gives the one app you asked for a window on your desktop. And in a VM it already **boots a whole machine of its own**, checking the system's manifest before a single service starts:
+
+<img src="docs/screenshots/boot.webp" width="100%" alt="A MisaOS machine starting: the kernel finds the disks, misa stage-1 mounts the root it was told to use, misa-handoff reports a verified generation with its sha256 and the checks it passed, then hands over to dinit, which brings up hostname, kernel-modules, early-mounts, mdevd, mdevd-coldplug, base, the test VM's backdoor shell and boot, each marked OK in green.">
+
+<p align="center"><sub>This is the test VM. <code>backdoor</code> is the root shell its tests talk to, and only test builds have it.</sub></p>
+
+<table>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/screenshots/xclock.webp" alt="Two analogue clocks, Debian's xclock, open as ordinary windows on a NixOS desktop."><br><b>A Debian app on a NixOS desktop.</b> It opens like any other window. It just can't see your files.</td>
+    <td width="50%" valign="top"><img src="docs/screenshots/refused.webp" alt="Red console text: misa-handoff refused, E_BOOT_MANIFEST_HASH, generation identity does not match its canonical body, then System halted."><br><b>A changed manifest is refused.</b> Edit one line of it and the machine halts before anything starts.</td>
+  </tr>
+</table>
+
+## Try it
+
+You need Nix with the `nix-command` and `flakes` features on. This builds the tools and checks the sample plans:
 
 ```sh
+git clone https://github.com/ZacharySF/misaos.git
+cd misaos
 nix build --no-update-lock-file --no-write-lock-file .
 ./result/bin/misa-plan validate fixtures/strata.json --expect strata
 ./result/bin/misa-plan validate fixtures/plan.json --expect plan
-./result/bin/misa-plan validate fixtures/generation.json --expect generation
-./result/bin/misa-plan generation-id fixtures/generation-body.json
 ```
 
-For Rust development:
-
-```sh
-nix develop --no-update-lock-file --no-write-lock-file .
-cargo run --locked -p misa-cli --bin misa-plan -- validate fixtures/strata.json --expect strata
-cargo test --workspace --locked
-```
-
-`Cargo.lock` and `flake.lock` are committed. Nixpkgs is pinned to stable `nixos-26.05` revision `6fcc160353f63555b560f25588925133c8f61f2a`. Lock updates are explicit development operations, not a side effect of plan inspection. The Rust workspace requires Rust 1.88 or later; the Nix shell supplies the pinned toolchain.
-
-**Every root, store path, boot image and signing key in `fixtures/` is synthetic.** These files exercise schemas; they do not supply artifacts that can be run, imported or booted. `misa-plan validate` deliberately reports `validationScope: "schema-and-semantics-only"` and `artifactVerification: "not-performed"`.
-
-## Import a real Debian root
-
-The Nix package is `.#misa` (also the default); it installs both binaries and pins `skopeo`, `umoci` and `bubblewrap` to the existing Nixpkgs revision. Run imports as an ordinary user, never with `sudo`. Linux `openat2`, unprivileged user/mount/PID/network namespaces and xattr-capable storage are required; there is no weaker extraction fallback.
-
-`examples/debian-bookworm.lock.json`, `examples/debian-trixie.lock.json` and `examples/void-musl.lock.json` are **real linux/amd64 candidate locks**, unlike `fixtures/`. Each pins the original multi-architecture index and the exact selected OCI manifest; the Void lock pins `ghcr.io/void-linux/void-musl:20261001R1` and declares `libcFamily: "musl"`. Review the source and descriptors before approving a lock.
+Everything in `fixtures/` is synthetic: it exercises the format and can't be run or booted. For the real thing, bring in Debian. Run it as yourself, never with `sudo`:
 
 ```sh
 tool=./result/bin/misa
@@ -51,11 +66,75 @@ mkdir -p "$HOME/.config/misa"
 "$tool" strata list --store "$HOME/.local/share/misa/roots"
 ```
 
+That imports Debian and proves it's intact. It won't launch anything from it yet: a root also needs a signed statement from whoever published it, and the official Debian image doesn't come with one.
+
+<br>
+
+## How it works
+
+**You pin an image.** A lock names the exact image by its sha256, so "Debian bookworm" means one particular set of bytes and never whatever the tag points at today.
+
+**You approve it.** Your signature covers the whole lock. Change the source, the platform or a size limit and the approval no longer counts.
+
+**It's unpacked where it can't do harm.** Every layer is checked against the lock first. Then it's extracted with no network, no view of your home folder, and no script from the image ever running.
+
+**It's sealed.** Write permission and setuid bits come off every file, and the tree gets a fingerprint of its own that can be rechecked offline.
+
+**Only what you declared runs.** A plan lists which programs may start and what each may see. A folder, the display or the session bus has to be granted by name. There's no network, and you can't launch anything the plan doesn't list. The app itself can still run other programs from its own image, inside the same walls.
+
+**Two systems never meet.** Debian and Void Linux sit side by side with their own package databases, and neither can see the other's. A program that needs one system's C library fails cleanly in the other.
+
+**And it can start the machine.** One Nix build produces the kernel, the services and a manifest of their fingerprints. At startup `misa-handoff` checks the manifest, the first program and the record of the services, and makes sure it's on the right disk. If one doesn't match, it prints one error and halts. It doesn't re-check every other file.
+
+<br>
+
+## Where it stands
+
+It's built in stages, each with its own acceptance test. **It's a working prototype, and nothing you should put a real machine on yet.**
+
+| Stage | What it adds | Status |
+| --- | --- | --- |
+| S0 | The plan format: strict parsing and one identity per plan | done |
+| S1 | Debian apps on a stock NixOS desktop | done |
+| S2 | Void Linux, built on musl, beside Debian | done |
+| S3a | Its own boot, from firmware to services, in a VM | done |
+| S3b | Switching and rolling back while the machine runs | next |
+| S3c | A second init system, s6-rc, on the same plans | after that |
+
+So far the only images it launches are the test suite's own. Debian's and Void's official ones don't come with the signed statement it asks for.
+
+<br>
+
+## The fine print
+
+How each part behaves, and where it stops.
+
+<details>
+<summary><b>What is implemented.</b> The status in full, and what each binary does.</summary>
+
+**Implemented: S0 wire contracts, the S1 standalone strata path on stock NixOS, the S2 second-ecosystem slice (Void musl beside Debian), and S3a, the first Misa-owned boot (UEFI, borrowed stage 1, verified handoff, Dinit as PID 1) in a VM.** `misa-plan` validates plans; `misa` admits, imports, qualifies, checks and launches declared foreign exports from retained OCI roots, and merges reviewed locks into one lockset for multi-root plans. `nixosModules.strata` renders per-user CLI wrappers and desktop entries from a validated immutable plan; it does not own the stock host's bootloader, init, accounts, services or Nix store, and every import and application launch runs as an ordinary user. The full-host path (`nix/host/`, `misa-service`, `misa-init`, `misa-activate`) builds and boots its own generations; it has no journal, rollback or live switching yet.
+
+`Cargo.lock` and `flake.lock` are committed. Nixpkgs is pinned to stable `nixos-26.05` revision `6fcc160353f63555b560f25588925133c8f61f2a`. Lock updates are explicit development operations, not a side effect of plan inspection. The Rust workspace requires Rust 1.88 or later; the Nix shell supplies the pinned toolchain.
+
+**Every root, store path, boot image and signing key in `fixtures/` is synthetic.** These files exercise schemas; they do not supply artifacts that can be run, imported or booted. `misa-plan validate` deliberately reports `validationScope: "schema-and-semantics-only"` and `artifactVerification: "not-performed"`.
+
+</details>
+
+<details>
+<summary><b>Importing a real root.</b> Which images, which kernel features, and working offline.</summary>
+
+The Nix package is `.#misa` (also the default); it installs both binaries and pins `skopeo`, `umoci` and `bubblewrap` to the existing Nixpkgs revision. Run imports as an ordinary user, never with `sudo`. Linux `openat2`, unprivileged user/mount/PID/network namespaces and xattr-capable storage are required; there is no weaker extraction fallback.
+
+`examples/debian-bookworm.lock.json`, `examples/debian-trixie.lock.json` and `examples/void-musl.lock.json` are **real linux/amd64 candidate locks**, unlike `fixtures/`. Each pins the original multi-architecture index and the exact selected OCI manifest; the Void lock pins `ghcr.io/void-linux/void-musl:20261001R1` and declares `libcFamily: "musl"`. Review the source and descriptors before approving a lock.
+
 Key generation creates a new `0700` directory with `0600` key files. Keys and `--output` records are never overwritten. Keep the secret key outside Git and back it up privately. To create a new candidate, use `misa strata resolve --image docker.io/library/debian:bookworm-slim --name debian --platform linux/amd64 --libc glibc --output candidate.lock.json`. Tags are permitted **only at resolution**; importing always uses locked digests. Resolution does not approve or import anything.
 
 Repeat the import command with `--offline` to use only the retained store, or `--from-layout /absolute/oci/layout` to import a local OCI layout without network access. A missing/corrupt local artifact is an error, never a reason to fetch. `misa schema lock|approval|public-key` prints the corresponding closed wire schema.
 
-### Admission, publisher qualification and identity
+</details>
+
+<details>
+<summary><b>Approval and identity.</b> Your signature admits an image. The publisher's lets it launch.</summary>
 
 Local Ed25519 operator approval is **not** an image publisher signature. The caller supplies the local trusted public key to import. A domain-separated signature binds the SHA-256 of the entire JCS-canonical lock, including repository, index/manifest descriptors, platform and resource limits. Changed locks, unknown properties, duplicate JSON keys, wrong authorities and invalid signatures fail before admission. Skopeo's scoped transport policy allows downloading that approved repository into private staging; transport acceptance alone never admits an image.
 
@@ -63,7 +142,10 @@ The importer independently verifies the original index, manifest, config and eve
 
 `libcFamily` is an operator declaration; `R1` verifies source/artifact identity and publisher qualification, not reproducible builds. At launch, the executable and its ELF interpreter or script chain are resolved inside the sealed root, with native ISA and declared libc compatibility checked before execution. Only declared exports run; there is no arbitrary executable or host-loader fallback.
 
-### Extraction and retention
+</details>
+
+<details>
+<summary><b>Extraction and storage.</b> What is rejected, what is stripped, and what is kept forever.</summary>
 
 - Source blobs are copied through confined directory-relative file descriptors into a private snapshot before scanning. Archive entries are never extracted by the Rust tar parser.
 - Preflight rejects traversal, writes through symlink parents, forward/non-regular hardlinks, duplicate paths, special/sparse files, capabilities, archive xattrs and ambiguous extension headers. Whiteouts affect lower layers only, even when their markers follow new files.
@@ -80,13 +162,19 @@ The bounded profile accepts OCI v1 manifests, raw/gzip layers and UTF-8 paths. I
 
 `timeoutSeconds` is a **phase budget**, not a hard total-operation deadline: snapshot copying, a complete verifier invocation, a tool invocation and a tree scan each receive a budget (default 300 seconds, maximum 600). Retained-blob checks have individual budgets. Filesystem checks are cooperative; kernel-blocked reads/fsync/publication are not preemptible. Failed stages and retained content consume disk indefinitely, so monitor the reported growth.
 
-## Standalone strata module and launcher
+</details>
+
+<details>
+<summary><b>On a stock NixOS machine.</b> The module, and exactly what a launched app can reach.</summary>
 
 Import `misa.nixosModules.strata` in a stock NixOS configuration. Set `misa.strata.package = misa.packages.${pkgs.system}.misa;` and declare `misa.strata.instances.<name>` with `plan` (a `misa.lib.mkStrataPlan` output), `user` (an existing normal account), `store` (an absolute private path under that user's home), `cliExports`, `desktopExports` and `publisherKeys`. The export IDs must occur in the same plan; desktop exports need a desktop record. The module installs only the CLI package and per-user profile exports. It does not create a store, import on activation, add a service or change boot. The owning user separately performs local approval, import and publisher qualification.
 
 For a qualified root, `misa run --plan /nix/store/.../strata.json --store /home/USER/.../roots --export EXPORT --publisher-keyring /nix/store/.../keyring [-- ARG...]` checks the plan, declared grants, retained receipt and publisher proof; it then runs the exact argument vector unprivileged using pinned bubblewrap. The plan and keyring are immutable Nix outputs in module-generated wrappers. X11, Wayland and session-bus sockets require explicit grants; the VM acceptance cell uses a Debian xclock X11 desktop entry in an IceWM session. Desktop entries deliberately provide no host icon copy or `%f`/`%U` field code in S1; file-open associations and icon publishing are not qualified. A plain official Debian base image without an independent publisher statement remains an import-only example, not a runnable export.
 
-## Second ecosystem: Void musl beside Debian
+</details>
+
+<details>
+<summary><b>Void beside Debian.</b> One lock for several roots, and glibc kept out of musl.</summary>
 
 A plan records one `inputs.foreignLockDigest`, and the launcher requires it to equal the admitted lock of the exported root. A plan exporting from several roots therefore binds one **lockset** containing all of them:
 
@@ -100,7 +188,10 @@ The importer, preflight and launcher needed no ecosystem-specific code for Void:
 
 **Void qualification is pinned image only.** The official Void image carries no publisher statement, and Void keeps no dated public package archive, so this slice composes no xbps packages. The S2 VM derives an image from the pinned Void base by appending one fixture layer (probe, release marker and Debian's `/usr/bin/true` as the foreign glibc ELF), signed by the same independent fixture publisher as S1. The unmodified official Void image stays importable but unlaunchable. In the Debian fixture, the S1 x11-apps payload is extracted without dpkg registration, so `dpkg-query` reports the base image's database; database-to-file ownership belongs to the separate package-composition gate.
 
-## Owned host, S3a: first boot into Dinit
+</details>
+
+<details>
+<summary><b>The first boot.</b> What is checked between the kernel and the first service.</summary>
 
 `nix/host/` evaluates a full-host configuration with `lib.evalModules` over the `misa.*` namespace only; NixOS modules do not apply, and an unknown option is an evaluation error. One evaluation yields:
 
@@ -112,7 +203,10 @@ At boot, `misa-handoff` runs as PID 1 after `switch_root`. It strictly parses th
 
 Every service runs through `misa-svcrun`: declared directories are created before the privilege drop, then the UID/GID are set with no supplementary groups and `no_new_privs`, and every descriptor except stdio and the declared readiness descriptor is closed. Dinit's `pipefd` accepts any byte as readiness, so `misa-svcrun` gives the service its own pipe and a detached relay forwards readiness only once a newline arrives (R2). `misa-activate publish` writes the BLS type 1 entry after its content-addressed blobs (B4), and `misa-activate loader-info` reads the running loader's Boot Loader Interface variables.
 
-## S0 plan contracts
+</details>
+
+<details>
+<summary><b>The plan format.</b> Three kinds of plan that can never stand in for each other.</summary>
 
 - Three distinct, closed authority domains: `misa.strata/v1`, `misa.plan/v1`, and `misa.generation/v1`. A standalone strata record cannot be accepted as a full-host deployment, even by changing its discriminator.
 - Strict JSON decoding before map construction: duplicate and escaped-duplicate keys, invalid UTF-8, lone surrogates, floating-point notation, negative zero, unsafe integers, excessive nesting and oversized input are rejected.
@@ -125,45 +219,23 @@ Every service runs through `misa-svcrun`: declared directories are created befor
 
 The JSON Schema documents are self-contained. All operation objects reject unknown fields. Open maps exist only where explicitly defined, such as bounded inert annotations and environment declarations. Additional semantic checks run in Rust; JSON Schema alone is not sufficient.
 
-## CLI
+</details>
 
-| Command | Output |
-| --- | --- |
-| `misa-plan validate FILE [--expect strata\|plan\|generation]` | JSON receipt with domain, semantic digest, raw digest and validation scope |
-| `misa-plan canonicalize FILE [--expect ...]` | Validated record's exact JCS bytes, without an extra newline |
-| `misa-plan digest FILE [--expect ...]` | Semantic `sha256:` identity; for generations this is `generationId` |
-| `misa-plan generation-id FILE` | Identity of a complete generation body that omits `generationId` |
-| `misa-plan jcs FILE` | JCS bytes for arbitrary JSON under Misa's strict numeric/input profile |
-| `misa-plan schema strata\|plan\|generation` | Published JSON Schema |
+<br>
 
-`FILE` may be `-` for standard input. Validation/I/O failures exit 2 and emit `{code, field, message}` JSON on stderr. `field` is a JSON Pointer; strict decoding errors may use the document root (`""`). Usage/help output is handled by Clap. Diagnostics identify fields and constrained service IDs without dumping record contents or secret values.
-
-The parser allows at most 1 MiB per input and 64 nested levels. Integral JSON values are limited to ±9,007,199,254,740,991; larger byte counts use canonical unsigned-decimal strings through U64_MAX. Set-like arrays must already be sorted by their declared identity key. Arrays such as `argv`, `cmdline.template`, `initrd.parts` and `modules.initrdOrder` are ordered sequences, not sets.
-
-## Nix declaration interface
-
-`lib.mkStrataPlan` and `lib.mkHostPlan` accept `{ pkgs; declaration; name ? ...; }` and return schema-only derivations. They fill an absent authority discriminator, reject an incompatible one, serialize with Nix, and validate/canonicalize with Rust at build time.
-
-```nix
-misa.lib.mkStrataPlan {
-  inherit pkgs;
-  declaration = builtins.fromJSON (builtins.readFile ./my-strata.json);
-}
-```
-
-Outputs contain `strata.json` or `plan.json`, plus `receipt.json` and `digest.txt`. They have only schema/semantic authority: importing `nixosModules.strata` and explicitly declaring an instance installs the validated plan's exports, but admission, publisher qualification and store population remain separate runtime operations. The checked-in fixture outputs are `strata-fixture`, `strata-desktop-fixture`, `plan-fixture`, `generation-fixture` and `wire-fixture`.
-
-## Verification
+## Check it
 
 ```sh
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 nix flake check --no-update-lock-file --no-write-lock-file .
-tests/vm/s0.sh
-tests/vm/s1.sh
-tests/vm/s2.sh
-tests/vm/s3a.sh
+tests/vm/s0.sh && tests/vm/s1.sh && tests/vm/s2.sh && tests/vm/s3a.sh
 ```
+
+The Rust tests need `nix develop`, or the ones that unpack real images skip themselves. The VM tests need KVM.
+
+<details>
+<summary><b>What each check covers.</b> And where it stops.</summary>
 
 Run Rust checks inside `nix develop` so the real extraction tests receive `MISA_TEST_SKOPEO`, `MISA_TEST_UMOCI` and `MISA_TEST_BWRAP`. Without those variables, or under UID 0, the runtime storage cases explicitly skip; a passing sandboxed Nix build alone is not rootless-runtime evidence. GitHub Actions runs these tests outside the Nix build sandbox with the pinned tools.
 
@@ -193,7 +265,63 @@ The S1 VM needs local KVM and fixed-output network fetches **before** boot, for 
 
 It does not cover a journal, publication crash points, boot counting fallback, rollback, live service switching, s6-rc, INIT-04 (oneshot exactly once), INIT-12 (secret credentials), sessions, LUKS, UKI or Secure Boot.
 
-## Code map
+</details>
+
+<br>
+
+## Reference
+
+Rust and Nix, with [bubblewrap](https://github.com/containers/bubblewrap) for the sandbox, [umoci](https://github.com/opencontainers/umoci) and [skopeo](https://github.com/containers/skopeo) for images, and [Dinit](https://github.com/davmac314/dinit) as the first init.
+
+<details>
+<summary><b>Commands</b></summary>
+
+| Command | Output |
+| --- | --- |
+| `misa-plan validate FILE [--expect strata\|plan\|generation]` | JSON receipt with domain, semantic digest, raw digest and validation scope |
+| `misa-plan canonicalize FILE [--expect ...]` | Validated record's exact JCS bytes, without an extra newline |
+| `misa-plan digest FILE [--expect ...]` | Semantic `sha256:` identity; for generations this is `generationId` |
+| `misa-plan generation-id FILE` | Identity of a complete generation body that omits `generationId` |
+| `misa-plan jcs FILE` | JCS bytes for arbitrary JSON under Misa's strict numeric/input profile |
+| `misa-plan schema strata\|plan\|generation` | Published JSON Schema |
+
+`FILE` may be `-` for standard input. Validation/I/O failures exit 2 and emit `{code, field, message}` JSON on stderr. `field` is a JSON Pointer; strict decoding errors may use the document root (`""`). Usage/help output is handled by Clap. Diagnostics identify fields and constrained service IDs without dumping record contents or secret values.
+
+The parser allows at most 1 MiB per input and 64 nested levels. Integral JSON values are limited to ±9,007,199,254,740,991; larger byte counts use canonical unsigned-decimal strings through U64_MAX. Set-like arrays must already be sorted by their declared identity key. Arrays such as `argv`, `cmdline.template`, `initrd.parts` and `modules.initrdOrder` are ordered sequences, not sets.
+
+</details>
+
+<details>
+<summary><b>Declaring a plan in Nix</b></summary>
+
+`lib.mkStrataPlan` and `lib.mkHostPlan` accept `{ pkgs; declaration; name ? ...; }` and return schema-only derivations. They fill an absent authority discriminator, reject an incompatible one, serialize with Nix, and validate/canonicalize with Rust at build time.
+
+```nix
+misa.lib.mkStrataPlan {
+  inherit pkgs;
+  declaration = builtins.fromJSON (builtins.readFile ./my-strata.json);
+}
+```
+
+Outputs contain `strata.json` or `plan.json`, plus `receipt.json` and `digest.txt`. They have only schema/semantic authority: importing `nixosModules.strata` and explicitly declaring an instance installs the validated plan's exports, but admission, publisher qualification and store population remain separate runtime operations. The checked-in fixture outputs are `strata-fixture`, `strata-desktop-fixture`, `plan-fixture`, `generation-fixture` and `wire-fixture`.
+
+</details>
+
+<details>
+<summary><b>Develop</b></summary>
+
+The Nix shell brings the pinned toolchain (Rust 1.88 or newer):
+
+```sh
+nix develop --no-update-lock-file --no-write-lock-file .
+cargo run --locked -p misa-cli --bin misa-plan -- validate fixtures/strata.json --expect strata
+cargo test --workspace --locked
+```
+
+</details>
+
+<details>
+<summary><b>Layout</b></summary>
 
 | Path | Responsibility |
 | --- | --- |
@@ -215,7 +343,10 @@ It does not cover a journal, publication crash points, boot counting fallback, r
 
 Named-but-unspecified nested types in the PDF have conservative concrete layouts documented in schema `$comment` fields. Provider IDs identify service nodes. Target membership adds hard ordered prerequisites to the named milestone. This S0 ownership profile has no handoff declaration, so overlapping managed path claims are rejected rather than inferred. No runtime capability is qualified by schema acceptance.
 
-## Next implementation sequence
+</details>
+
+<details>
+<summary><b>What's next</b></summary>
 
 1. **S2 optional gates, only if wanted.** Package composition (Debian snapshot first, then a pacman/xbps composer as an independently gated manager pair) and opt-in `leased-gc` behind STR-17. Neither is required by S3; retain-all is the working storage policy.
 2. **S3b: generation lifecycle and Dinit live switching.** The root-owned journal and publication transaction with crash campaign, Misa's own bless rename, `misa boot`/`switch`/`rollback`/`generations`, offline rollback and boot-counting fallback, DW1–DW7 with V-DIN-01–07 and INIT-15, and the remaining Dinit INIT fixtures.
@@ -224,8 +355,13 @@ Named-but-unspecified nested types in the PDF have conservative concrete layouts
 
 Not implemented: package composition, privileged host path opening, system-owned storage activation, host enrollment/approval, the generation journal, rollback, live service switching, s6-rc, GC, automatic icon publishing, file-open field codes, firmware flashing or fleet deployment. No whole-host reproducibility, universal isolation, recovery or hardware-support claim follows from the S1, S2 and S3a checks.
 
-## Architecture provenance
+</details>
+
+<details>
+<summary><b>Where the design comes from</b></summary>
 
 Implemented from Chapters 2, 8, 11, 14 and 16, with nested boot/service/trust contracts from Chapters 4, 12, 13 and 15 of `MisaOS-Architecture.pdf`, design baseline 1.4. The local-admission profile, root-header normalization and ownership/sealing limits above are explicit implementation choices, not silent claims of every architecture gate. The PDF remains in the owner's Downloads rather than being republished in this repository.
 
 Source PDF SHA-256: `e1ccb5484999c0e6c515c4869e625a8e8e61a06b53e6b12a3e407607a90b54c8`.
+
+</details>
